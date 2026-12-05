@@ -76,6 +76,7 @@ type Workarounds struct {
 	ScrapeErrorRetryCount int           `yaml:"scrapeErrorRetryCount"` // Default value 3
 	ScrapeErrorWait       int           `yaml:"scrapeErrorWait"`       // In milliseconds, default value 100
 	ScrapeInterludeWait   time.Duration `yaml:"scrapeInterludeWait"`   // default value 0
+	SerializePerTarget    bool          `yaml:"serializePerTarget"`    // serialize concurrent scrapes to the same target (fragile devices that wedge under parallel access)
 }
 
 // RegisterAddr specifies the register in the possible output of _digital
@@ -223,6 +224,12 @@ type MetricDef struct {
 	// the raw (unscaled) value matches, the metric is omitted from the scrape
 	// and exposed via SpecialValueMetricName instead.
 	SpecialValues []SpecialValueDef `yaml:"specialValues,omitempty"`
+
+	// WordOffset selects a 16-bit word within a multi-register field: the read
+	// starts at Address and this many 16-bit words are skipped before the value
+	// is parsed. Lets one logical status register (which some devices only serve
+	// as a block) expose its component words as separate metrics. Default 0.
+	WordOffset int `yaml:"wordOffset,omitempty"`
 }
 
 // SpecialValueMetricName is the name of the metric exposing caught special
@@ -248,6 +255,10 @@ func (d *MetricDef) validate() error {
 	// TODO: Does it have to be used with bools though? Or should there be a default?
 	if d.BitOffset != nil && d.DataType != ModbusBool {
 		return fmt.Errorf("bitPosition can only be used with boolean data type")
+	}
+
+	if d.WordOffset < 0 {
+		return fmt.Errorf("wordOffset must be >= 0 in metric %v", d.Name)
 	}
 
 	if d.Endianness != "" {

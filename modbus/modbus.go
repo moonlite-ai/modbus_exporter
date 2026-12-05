@@ -19,6 +19,7 @@ import (
 	"maps"
 	"math"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -31,11 +32,33 @@ import (
 // retrieved from remote targets via TCP as Prometheus style metrics.
 type Exporter struct {
 	Config config.Config
+
+	// targetLocks serializes scrapes per target when a module enables the
+	// serializePerTarget workaround, so a fragile gateway is never hit by more
+	// than one concurrent conversation. Guarded by mu.
+	mu          sync.Mutex
+	targetLocks map[string]*sync.Mutex
 }
 
 // NewExporter returns a new modbus exporter.
 func NewExporter(config config.Config) *Exporter {
-	return &Exporter{config}
+	return &Exporter{Config: config, targetLocks: map[string]*sync.Mutex{}}
+}
+
+// lockFor returns the mutex serializing scrapes to target, creating it on first
+// use. Safe on a zero-value Exporter.
+func (e *Exporter) lockFor(target string) *sync.Mutex {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.targetLocks == nil {
+		e.targetLocks = map[string]*sync.Mutex{}
+	}
+	l, ok := e.targetLocks[target]
+	if !ok {
+		l = &sync.Mutex{}
+		e.targetLocks[target] = l
+	}
+	return l
 }
 
 // GetConfig loads the config file
@@ -53,6 +76,14 @@ func (e *Exporter) Scrape(targetAddress string, subTarget byte, moduleName strin
 		return nil, fmt.Errorf("failed to find '%v' in config", moduleName)
 	}
 
+	// Fragile devices wedge under concurrent access; serialize scrapes to the
+	// same target when the module asks for it.
+	if module.Workarounds.SerializePerTarget {
+		l := e.lockFor(targetAddress)
+		l.Lock()
+		defer l.Unlock()
+	}
+
 	// TODO: We should probably be reusing these, right?
 	handler := modbus.NewTCPClientHandler(targetAddress)
 	if module.Timeout != 0 {
@@ -60,8 +91,8 @@ func (e *Exporter) Scrape(targetAddress string, subTarget byte, moduleName strin
 	}
 	handler.SlaveId = subTarget
 	if err := handler.Connect(); err != nil {
-		return nil, fmt.Errorf("unable to connect with target %s via module %s",
-			targetAddress, module.Name)
+		return nil, fmt.Errorf("unable to connect with target %s via module %s: %w",
+			targetAddress, module.Name, err)
 	}
 
 	if module.Workarounds.SleepAfterConnect > 0 {
@@ -257,9 +288,16 @@ func scrapeMetric(definition config.MetricDef, f modbusFunc, modAddress uint64) 
 
 	// TODO: We could cache the results to not repeat overlapping ones.
 
-	modBytes, err := f(uint16(modAddress), div)
+	off := uint16(definition.WordOffset)
+	modBytes, err := f(uint16(modAddress), div+off)
 	if err != nil {
 		return metric{}, err
+	}
+	if off > 0 {
+		if int(off)*2 > len(modBytes) {
+			return metric{}, fmt.Errorf("wordOffset %d out of range for %d bytes", off, len(modBytes))
+		}
+		modBytes = modBytes[off*2:]
 	}
 
 	raw, err := parseRawModbusData(definition, modBytes)
