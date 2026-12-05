@@ -1,0 +1,36 @@
+# Moonlite release of the patched fork: linux amd64 + arm64 tarballs and a
+# sha256sums.txt on a GitHub Release, built with upstream's promu. Infra's
+# ansible role (moonlite-ai/infra, ansible/roles/rdhx-exporter) downloads a
+# pinned tag from here. Tag the moonlite branch vX.Y.Z-moonlite.N.
+name: Release (moonlite)
+on:
+  push:
+    tags: ["v*-moonlite.*"]
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: promu
+        run: make promu
+      - name: crossbuild
+        run: |
+          PROMU="$(go env GOPATH)/bin/promu"
+          "$PROMU" crossbuild -p linux/amd64 -p linux/arm64
+          "$PROMU" crossbuild tarballs
+          "$PROMU" checksum .tarballs
+          ls -l .tarballs
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" .tarballs/* \
+            --title "$GITHUB_REF_NAME" \
+            --notes "RichiH/modbus_exporter v0.5.0 plus Moonlite's fragile-device mode (branch moonlite). See README."
