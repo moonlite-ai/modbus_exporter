@@ -73,5 +73,5 @@ jobs:
           version: v2.14.0
   # fuzzing:
   #   uses: ./.github/workflows/fuzzing.yml
-  codeql:
-    uses: ./.github/workflows/codeql-analysis.yml
+  # codeql: upstream's security scanning needs security-events: write, which
+  # this fork's default token does not have; dropped on the moonlite branch.

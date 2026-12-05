@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: test
+        run: go vet ./... && go test ./...
       - name: promu
         run: make promu
       - name: crossbuild
